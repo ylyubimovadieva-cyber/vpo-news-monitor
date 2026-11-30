@@ -47,7 +47,7 @@ class FakeClassifier:
         self.by_url = {i["url"]: e for e in EXAMPLES for i in e["items"]}
         self.calls = 0
 
-    def classify(self, rep, others, body_range):
+    def classify(self, rep, others, body_range, recent=()):
         self.calls += 1
         e = self.by_url[rep["url"]]
         lo, hi = body_range

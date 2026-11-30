@@ -225,6 +225,15 @@ class DB:
             f"SELECT * FROM drafts WHERE status IN ({marks}) ORDER BY id", statuses
         ).fetchall()
 
+    def recent_drafts(self, days: int = 7) -> list[sqlite3.Row]:
+        """Дописи останніх днів, що вийшли або ще можуть вийти (для пошуку повторів)."""
+        cut = iso(utcnow() - timedelta(days=days))
+        return self.conn.execute(
+            "SELECT d.id, d.pillar, d.text, d.status, d.created_at, i.title AS item_title "
+            "FROM drafts d LEFT JOIN items i ON i.id = d.item_id "
+            "WHERE d.created_at >= ? AND d.status IN ('to_send','awaiting','editing','approved','published') "
+            "ORDER BY d.id DESC", (cut,)).fetchall()
+
     def query(self, sql: str, params=()) -> list[sqlite3.Row]:
         return self.conn.execute(sql, params).fetchall()
 

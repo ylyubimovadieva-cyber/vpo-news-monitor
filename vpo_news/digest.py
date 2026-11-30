@@ -38,6 +38,8 @@ def build(s: Settings, db: DB) -> str:
     unverified = db.query("SELECT title, domain, url FROM items WHERE status = 'unverified' AND status_at >= ? ORDER BY status_at DESC", (since,))
     blocked = db.query("SELECT title, domain, reason FROM items WHERE status = 'blocked' AND status_at >= ?", (since,))
     doubtful = db.query("SELECT id, pillar, confidence, source_url, reason FROM drafts WHERE status = 'doubtful' AND created_at >= ? ORDER BY id", (since,))
+    duplicates = db.query("SELECT title, domain, reason FROM items WHERE status = 'duplicate' AND reason LIKE 'повтор допису%' "
+                          "AND status_at >= ? ORDER BY status_at DESC", (since,))
     doubtful_items = db.query("SELECT title, url, reason FROM items WHERE status = 'doubtful' AND status_at >= ? "
                               "AND cluster_id NOT IN (SELECT cluster_id FROM drafts)", (since,))
 
@@ -64,6 +66,10 @@ def build(s: Settings, db: DB) -> str:
         lines += ["", f"Відкинуто через заборонені джерела ({len(blocked)}):"]
         lines += [f"- {_short(r['title'])} ({r['domain']})" for r in blocked[:LIST_LIMIT]]
 
+    if duplicates:
+        lines += ["", f"Не підготовлено, бо це повтор уже підготовленого допису ({len(duplicates)}):"]
+        for r in duplicates[:LIST_LIMIT]:
+            lines.append(f"- {_short(r['title'])} ({r['domain']}) – {r['reason']}")
     total_doubtful = len(doubtful) + len(doubtful_items)
     lines += ["", f"Сумнівні – не надіслані на погодження ({total_doubtful}):"]
     for r in doubtful[:LIST_LIMIT]:

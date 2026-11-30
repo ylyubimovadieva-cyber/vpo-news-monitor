@@ -37,6 +37,7 @@ CLASSIFY_SCHEMA = {
         },
         "deadline": {"type": "string"},
         "summary_uk": {"type": "string"},
+        "duplicate_of": {"type": "integer"},
         "international": {"type": "boolean"},
         "summary_en": {"type": "string"},
         "confidence": {"type": "number"},
@@ -44,7 +45,7 @@ CLASSIFY_SCHEMA = {
     },
     "required": [
         "relevant", "pillar", "secondary_pillar", "same_event_urls", "is_rumor_or_unconfirmed",
-        "verified", "verification_basis", "deadline", "summary_uk", "international", "summary_en",
+        "verified", "verification_basis", "deadline", "summary_uk", "duplicate_of", "international", "summary_en",
         "confidence", "reason",
     ],
     "additionalProperties": False,
@@ -95,6 +96,7 @@ def build_system_prompt(cfg: dict) -> str:
 3. same_event_urls – з переліку «інших матеріалів» лише ті URL, що описують ТУ САМУ подію (те саме рішення, ту саму програму, ті самі цифри). Не вигадуй URL, бери лише з переліку.
 4. is_rumor_or_unconfirmed – true, якщо це чутки, припущення («можливо», «можуть», «розглядають»), неофіційні цифри або посилання на анонімні джерела чи Telegram-канали.
 5. verified і verification_basis: verified=true, якщо основний матеріал опублікований на першоджерелі (сайт органу влади, міжнародної організації чи організації, про яку йдеться) – тоді type=primary. Якщо організація пише про подію, що сталася з іншими (наприклад, фонд повідомляє про атаку на авто іншого фонду), для цієї події вона не першоджерело: потрібне підтвердження ще одним незалежним джерелом, інакше verified=false; або якщо щонайменше два різні медіа з переліку повідомляють ту саму подію – тоді type=two_media. urls – відповідні посилання з переліку.
+5a. duplicate_of – якщо основний матеріал описує ту саму подію, що один із «Уже підготовлених дописів» (те саме рішення, той самий захід, те саме повернення людей, ті самі цифри), навіть з іншого джерела, – номер цього допису; інакше 0. Новий етап чи нові дані про ту саму тему (наприклад, наступна група людей повернулася в інший день, ухвалено рішення після обговорення) – не повтор, duplicate_of = 0.
 6. summary_uk – текст допису за вимогами нижче. Якщо relevant=false, залиш порожнім.
 7. confidence – від 0 до 1: наскільки ти впевнений, що новина релевантна, правильно віднесена до стовпа, підтверджена, а текст точно передає першоджерело.
 8. reason – одне коротке речення, чому ти так вирішив.
@@ -113,12 +115,18 @@ def _item_block(item, label: str, limit: int) -> str:
     )
 
 
-def build_user_prompt(rep, others, body_range: tuple[int, int]) -> str:
+def build_user_prompt(rep, others, body_range: tuple[int, int], recent=()) -> str:
     parts = [_item_block(rep, "ОСНОВНИЙ МАТЕРІАЛ", 5000)]
     if others:
         parts.append("Інші матеріали, які можуть описувати ту саму подію:")
         for n, o in enumerate(others, 1):
             parts.append(_item_block(o, f"ІНШИЙ МАТЕРІАЛ {n}", 2000))
+    if recent:
+        parts.append("Уже підготовлені дописи платформи за останні дні (перевір, чи це не та сама подія):")
+        for d in recent:
+            parts.append(f"[ДОПИС №{d['id']}]\n{(d['text'] or '')[:700]}\n")
+    else:
+        parts.append("Уже підготовлених дописів на схожу тему немає: duplicate_of = 0.")
     lo, hi = body_range
     parts.append(f"Довжина summary_uk: від {lo} до {hi} символів разом із пробілами (суворо).")
     return "\n".join(parts)
@@ -170,8 +178,8 @@ class Classifier:
         except ValueError as exc:
             raise LLMError("модель повернула некоректний JSON") from exc
 
-    def classify(self, rep, others, body_range: tuple[int, int]) -> dict:
-        return self._call(build_user_prompt(rep, others, body_range), CLASSIFY_SCHEMA)
+    def classify(self, rep, others, body_range: tuple[int, int], recent=()) -> dict:
+        return self._call(build_user_prompt(rep, others, body_range, recent), CLASSIFY_SCHEMA)
 
     def review_image(self, data: bytes, mime: str, title: str, domain: str) -> dict:
         """Перевірка зображення з першоджерела: обличчя, персональні дані, авторське право."""

@@ -78,8 +78,23 @@ def _pick_rep(items):
     return sorted(pool, key=lambda i: i["published_at"])[0]
 
 
+def recent_candidates(cfg: dict, db: DB, rep) -> list:
+    """Недавні дописи, найближчі за змістом до нової новини, – модель перевірить, чи це не повтор."""
+    dcfg = cfg.get("dedupe", {})
+    days, limit = int(dcfg.get("recent_days", 7)), int(dcfg.get("recent_candidates", 8))
+    lead = rep["summary"] or (rep["body"] or "")[:400]
+    scored = []
+    for d in db.recent_drafts(days):
+        body = (d["text"] or "").split("\n\n", 1)[-1]
+        score = dedupe.event_similarity(rep["title"], lead, d["item_title"] or body[:200], body)
+        if score > 0.05:
+            scored.append((score, d))
+    scored.sort(key=lambda x: -x[0])
+    return [d for _, d in scored[:limit]]
+
+
 def process_clusters(cfg: dict, db: DB, classifier: Classifier | None) -> dict:
-    stats = {"checked": 0, "drafts": 0, "doubtful": 0, "irrelevant": 0, "waiting": 0, "errors": 0}
+    stats = {"checked": 0, "drafts": 0, "doubtful": 0, "irrelevant": 0, "waiting": 0, "errors": 0, "duplicates": 0}
     llm_cfg = cfg.get("llm", {})
     min_conf = float(llm_cfg.get("min_confidence", 0.7))
     max_attempts = int(llm_cfg.get("max_attempts_per_cluster", 3))
@@ -110,10 +125,12 @@ def process_clusters(cfg: dict, db: DB, classifier: Classifier | None) -> dict:
         pillar_header_guess = max((p["title"] for p in cfg["pillars"].values()), key=len)
         body_range = text_rules.body_length_range(pillar_header_guess, source_url, cfg)
 
+        recent = recent_candidates(cfg, db, rep)
+
         stats["checked"] += 1
         db.mark_cluster_checked(cid, sig)
         try:
-            res = classifier.classify(rep, others, body_range)
+            res = classifier.classify(rep, others, body_range, recent=recent)
         except LLMError as exc:
             log.warning("Кластер %s: %s", cid, exc)
             stats["errors"] += 1
@@ -123,6 +140,14 @@ def process_clusters(cfg: dict, db: DB, classifier: Classifier | None) -> dict:
             for i in items:
                 db.set_item_status(i["id"], "irrelevant", res.get("reason"))
             stats["irrelevant"] += 1
+            continue
+
+        # Та сама подія вже є серед недавніх дописів (з іншого джерела) – повтор не готуємо.
+        dup = int(res.get("duplicate_of") or 0)
+        if dup and dup in {d["id"] for d in recent}:
+            for i in items:
+                db.set_item_status(i["id"], "duplicate", f"повтор допису №{dup}")
+            stats["duplicates"] += 1
             continue
 
         # Залишаємо в події лише ті матеріали, які модель визнала тією самою подією.
